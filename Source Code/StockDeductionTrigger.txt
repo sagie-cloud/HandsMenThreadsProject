@@ -1,0 +1,61 @@
+trigger StockDeductionTrigger on HandsMen_Order__c (after insert, after update) {
+    // Collect product IDs and their total quantities from confirmed orders
+    Map<Id, Decimal> productQuantityMap = new Map<Id, Decimal>();
+    
+    for (HandsMen_Order__c order : Trigger.new) {
+        // Only process confirmed orders with products
+        if (order.Status__c == 'Confirmed' && order.HandsMen_Product__c != null) {
+            
+            // For updates, check if status just changed to Confirmed
+            Boolean isNewlyConfirmed = false;
+            if (Trigger.isUpdate) {
+                HandsMen_Order__c oldOrder = Trigger.oldMap.get(order.Id);
+                isNewlyConfirmed = (oldOrder.Status__c != 'Confirmed' && order.Status__c == 'Confirmed');
+            } else {
+                // For inserts, it's newly confirmed if status is Confirmed
+                isNewlyConfirmed = true;
+            }
+            
+            // Only deduct stock if this is a newly confirmed order
+            if (isNewlyConfirmed) {
+                if (productQuantityMap.containsKey(order.HandsMen_Product__c)) {
+                    // Add to existing quantity for this product
+                    productQuantityMap.put(
+                        order.HandsMen_Product__c, 
+                        productQuantityMap.get(order.HandsMen_Product__c) + order.Quantity__c
+                    );
+                } else {
+                    // First order for this product
+                    productQuantityMap.put(order.HandsMen_Product__c, order.Quantity__c);
+                }
+            }
+        }
+    }
+    
+    // Exit if no products to process
+    if (productQuantityMap.isEmpty()) return;
+    
+    // Query all inventories for the affected products
+    Map<Id, Inventory__c> inventoryMap = new Map<Id, Inventory__c>();
+    for (Inventory__c inv : [SELECT Id, Stock_Quantity__c, HandsMen_Product__c 
+                             FROM Inventory__c 
+                             WHERE HandsMen_Product__c IN :productQuantityMap.keySet()]) {
+        inventoryMap.put(inv.HandsMen_Product__c, inv);
+    }
+    
+    // Update stock quantities
+    List<Inventory__c> inventoriesToUpdate = new List<Inventory__c>();
+    
+    for (Id productId : productQuantityMap.keySet()) {
+        if (inventoryMap.containsKey(productId)) {
+            Inventory__c inv = inventoryMap.get(productId);
+            inv.Stock_Quantity__c -= productQuantityMap.get(productId);
+            inventoriesToUpdate.add(inv);
+        }
+    }
+    
+    // Update all inventories in one DML operation
+    if (!inventoriesToUpdate.isEmpty()) {
+        update inventoriesToUpdate;
+    }
+}

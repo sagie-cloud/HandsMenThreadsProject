@@ -1,0 +1,63 @@
+trigger CustomerLoyaltyUpdateTrigger on HandsMen_Order__c (after insert, after update) {
+   
+    Set<Id> customerIds = new Set<Id>();
+    
+    for (HandsMen_Order__c order : Trigger.new) {
+        if (order.HandsMen_Customer__c != null) {
+            customerIds.add(order.HandsMen_Customer__c);
+        }
+    }
+    
+    if (customerIds.isEmpty()) return;
+    
+    // Fixed: Move SOQL outside the loop - calculate totals for all customers at once
+    Map<Id, Decimal> customerTotalsMap = new Map<Id, Decimal>();
+    
+    for (AggregateResult ar : [
+        SELECT HandsMen_Customer__c, SUM(Total_Amount__c) totalSum
+        FROM HandsMen_Order__c
+        WHERE HandsMen_Customer__c IN :customerIds
+        GROUP BY HandsMen_Customer__c
+    ]) {
+        Id customerId = (Id)ar.get('HandsMen_Customer__c');
+        Decimal totalSum = (Decimal)ar.get('totalSum');
+        customerTotalsMap.put(customerId, totalSum != null ? totalSum : 0);
+    }
+    
+    // Fixed: Bulk query all customers at once
+    Map<Id, HandsMen_Customer__c> customerMap = new Map<Id, HandsMen_Customer__c>(
+        [SELECT Id, Loyalty_Status__c 
+         FROM HandsMen_Customer__c 
+         WHERE Id IN :customerIds]
+    );
+    
+    List<HandsMen_Customer__c> customersToUpdate = new List<HandsMen_Customer__c>();
+     
+    for (Id customerId : customerIds) {
+        Decimal totalPurchases = customerTotalsMap.containsKey(customerId) 
+            ? customerTotalsMap.get(customerId) 
+            : 0;
+        
+        // Determine new loyalty status
+        String newLoyaltyStatus;
+        if (totalPurchases >= 1000) {
+            newLoyaltyStatus = 'Gold';
+        } else if (totalPurchases >= 500) {
+            newLoyaltyStatus = 'Silver';
+        } else {
+            newLoyaltyStatus = 'Bronze';
+        }
+        
+        // Update customer if loyalty status changed
+        HandsMen_Customer__c customer = customerMap.get(customerId);
+        if (customer != null && customer.Loyalty_Status__c != newLoyaltyStatus) {
+            customer.Loyalty_Status__c = newLoyaltyStatus;
+            customersToUpdate.add(customer);
+        }
+    }
+    
+    // Bulk update
+    if (!customersToUpdate.isEmpty()) {
+        update customersToUpdate;
+    }
+}
